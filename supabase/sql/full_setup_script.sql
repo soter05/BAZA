@@ -1,0 +1,161 @@
+-- ============================================================
+-- The Bunker — complete database setup script
+-- Run this whole file in: Supabase Dashboard > SQL Editor
+-- Safe to re-run (idempotent): nothing is dropped or duplicated.
+-- ============================================================
+
+-- ------------------------------------------------------------
+-- 1. TABLES: profiles + messages (with media columns)
+-- ------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS profiles (
+  id uuid PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+  username text UNIQUE NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  sender_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  sender_name text NOT NULL,
+  content text NOT NULL DEFAULT '',
+  media_url text,
+  media_type text NOT NULL DEFAULT 'text',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT messages_media_type_check CHECK (media_type IN ('text', 'image', 'video'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages (created_at);
+
+-- If the messages table already existed without media columns, add them:
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'messages' AND column_name = 'media_url'
+  ) THEN
+    ALTER TABLE messages ADD COLUMN media_url text;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'messages' AND column_name = 'media_type'
+  ) THEN
+    ALTER TABLE messages ADD COLUMN media_type text NOT NULL DEFAULT 'text';
+  END IF;
+END;
+$$;
+
+-- ------------------------------------------------------------
+-- 2. ROW LEVEL SECURITY: enable + grants
+-- ------------------------------------------------------------
+
+ALTER TABLE profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE messages ENABLE ROW LEVEL SECURITY;
+
+GRANT SELECT, UPDATE (username) ON profiles TO authenticated;
+GRANT SELECT, INSERT ON messages TO authenticated;
+
+-- ------------------------------------------------------------
+-- 3. RLS POLICIES (authenticated members only)
+-- ------------------------------------------------------------
+
+-- Profiles
+DROP POLICY IF EXISTS "Members can read all profiles" ON profiles;
+CREATE POLICY "Members can read all profiles"
+ON profiles FOR SELECT
+TO authenticated
+USING (true);
+
+DROP POLICY IF EXISTS "Members can update own profile" ON profiles;
+CREATE POLICY "Members can update own profile"
+ON profiles FOR UPDATE
+TO authenticated
+USING (auth.uid() = id)
+WITH CHECK (auth.uid() = id);
+
+-- Messages: everyone signed in reads the shared chat; you can only send as yourself
+DROP POLICY IF EXISTS "Authenticated can read messages" ON messages;
+CREATE POLICY "Authenticated can read messages"
+ON messages FOR SELECT
+TO authenticated
+USING (true);
+
+DROP POLICY IF EXISTS "Authenticated can send messages" ON messages;
+CREATE POLICY "Authenticated can send messages"
+ON messages FOR INSERT
+TO authenticated
+WITH CHECK (auth.uid() = sender_id);
+
+-- ------------------------------------------------------------
+-- 4. AUTO-CREATE PROFILE ON SIGNUP
+-- Copies the username chosen at sign-up into a profiles row.
+-- ------------------------------------------------------------
+
+CREATE OR REPLACE FUNCTION public.handle_new_user()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  INSERT INTO public.profiles (id, username)
+  VALUES (
+    NEW.id,
+    COALESCE(NEW.raw_user_meta_data ->> 'username', 'user_' || left(NEW.id::text, 8))
+  )
+  ON CONFLICT (id) DO NOTHING;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
+CREATE TRIGGER on_auth_user_created
+AFTER INSERT ON auth.users
+FOR EACH ROW EXECUTE FUNCTION public.handle_new_user();
+
+REVOKE EXECUTE ON FUNCTION public.handle_new_user() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.handle_new_user() TO authenticated;
+
+-- ------------------------------------------------------------
+-- 5. REALTIME: live message updates
+-- ------------------------------------------------------------
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime' AND tablename = 'messages'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE messages;
+  END IF;
+END;
+$$;
+
+-- ------------------------------------------------------------
+-- 6. STORAGE: public chat-media bucket + upload/view policies
+-- ------------------------------------------------------------
+
+INSERT INTO storage.buckets (id, name, public)
+VALUES ('chat-media', 'chat-media', true)
+ON CONFLICT (id) DO NOTHING;
+
+-- Members can view/list everything in the bucket (it is public anyway,
+-- but the policy lets signed-in clients list files through the API)
+DROP POLICY IF EXISTS "Authenticated can view chat media" ON storage.objects;
+CREATE POLICY "Authenticated can view chat media"
+ON storage.objects FOR SELECT
+TO authenticated
+USING (bucket_id = 'chat-media');
+
+-- Members can upload ONLY into their own folder: <user-id>/filename
+DROP POLICY IF EXISTS "Authenticated can upload chat media" ON storage.objects;
+CREATE POLICY "Authenticated can upload chat media"
+ON storage.objects FOR INSERT
+TO authenticated
+WITH CHECK (
+  bucket_id = 'chat-media'
+  AND (storage.foldername(name))[1] = auth.uid()::text
+);
+-- ============================================================
+-- Done. Reload the app and photo/video messaging will work.
+-- ============================================================

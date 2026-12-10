@@ -1,4 +1,5 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { X } from 'lucide-react';
 import type { Message } from '@/types';
 
 function formatTime(ts: number) {
@@ -23,10 +24,20 @@ interface Props {
 
 export default function MessageList({ messages, currentUserId }: Props) {
   const bottomRef = useRef<HTMLDivElement>(null);
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [messages.length]);
+
+  useEffect(() => {
+    if (!lightboxUrl) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLightboxUrl(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [lightboxUrl]);
 
   let lastDay = '';
 
@@ -51,6 +62,7 @@ export default function MessageList({ messages, currentUserId }: Props) {
           const day = formatDay(m.createdAt);
           const showDay = day !== lastDay;
           lastDay = day;
+          const hasText = m.text.length > 0;
 
           return (
             <div key={m.id}>
@@ -74,7 +86,33 @@ export default function MessageList({ messages, currentUserId }: Props) {
                       {m.senderName}
                     </div>
                   )}
-                  <div className="whitespace-pre-wrap break-words">{m.text}</div>
+                  {m.mediaUrl && m.mediaType === 'image' && (
+                    <button
+                      type="button"
+                      onClick={() => setLightboxUrl(m.mediaUrl)}
+                      className="block w-full mb-1 rounded-xl overflow-hidden border border-white/10 hover:opacity-90 transition-opacity"
+                      title="Tap to enlarge"
+                    >
+                      <img
+                        src={m.mediaUrl}
+                        alt={hasText ? m.text : 'Shared photo'}
+                        loading="lazy"
+                        className="max-h-72 w-auto object-cover"
+                      />
+                    </button>
+                  )}
+                  {m.mediaUrl && m.mediaType === 'video' && (
+                    <video
+                      src={m.mediaUrl}
+                      controls
+                      playsInline
+                      preload="metadata"
+                      className="max-h-72 w-auto rounded-xl mb-1 border border-white/10"
+                    />
+                  )}
+                  {hasText && (
+                    <div className="whitespace-pre-wrap break-words">{m.text}</div>
+                  )}
                   <div className="flex justify-end items-center gap-1 mt-0.5">
                     <span className="text-[10px] text-white/50">{formatTime(m.createdAt)}</span>
                   </div>
@@ -85,6 +123,27 @@ export default function MessageList({ messages, currentUserId }: Props) {
         })}
       </div>
       <div ref={bottomRef} />
+
+      {lightboxUrl && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-4 animate-fade"
+          onClick={() => setLightboxUrl(null)}
+        >
+          <button
+            type="button"
+            title="Close"
+            className="absolute top-4 right-4 h-10 w-10 flex items-center justify-center rounded-full text-white/80 hover:text-white hover:bg-white/10 transition-colors"
+          >
+            <X className="h-6 w-6" />
+          </button>
+          <img
+            src={lightboxUrl}
+            alt="Enlarged photo"
+            className="max-h-full max-w-full object-contain rounded-lg"
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
+      )}
     </div>
   );
 }

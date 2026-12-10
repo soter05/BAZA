@@ -2,7 +2,13 @@ import { useEffect, useState } from 'react';
 import { LogOut, Users, X } from 'lucide-react';
 import type { Message, User } from '@/types';
 import { getProfile, listMembers, signOut } from '@/lib/auth';
-import { fetchMessages, sendMessage, subscribeToMessages } from '@/lib/chat';
+import {
+  fetchMessages,
+  sendMessage,
+  subscribeToMessages,
+  uploadMedia,
+  type MediaUpload,
+} from '@/lib/chat';
 import MessageList from '@/components/MessageList';
 import ChatInput from '@/components/ChatInput';
 
@@ -16,6 +22,8 @@ export default function ChatRoom({ initialUser, onLogout }: Props) {
   const [members, setMembers] = useState<User[]>([]);
   const [messages, setMessages] = useState<Message[]>([]);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [pendingMedia, setPendingMedia] = useState<MediaUpload | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -46,9 +54,22 @@ export default function ChatRoom({ initialUser, onLogout }: Props) {
     };
   }, [initialUser.id]);
 
-  const handleSend = async (text: string) => {
+  const handlePickFile = async (file: File) => {
     setSendError(null);
-    const msg = await sendMessage(user.id, user.username, text);
+    setUploading(true);
+    const result = await uploadMedia(user.id, file);
+    setUploading(false);
+    if (result.error || !result.upload) {
+      setSendError(result.error ?? 'Upload failed. Please try again.');
+      return;
+    }
+    setPendingMedia(result.upload);
+  };
+
+  const handleSend = async (text: string, media?: MediaUpload) => {
+    setSendError(null);
+    setPendingMedia(null);
+    const msg = await sendMessage(user.id, user.username, text, media);
     if (!msg) {
       setSendError('Message failed to send. Check your connection and try again.');
       return;
@@ -100,7 +121,13 @@ export default function ChatRoom({ initialUser, onLogout }: Props) {
 
       <MessageList messages={messages} currentUserId={user.id} />
 
-      <ChatInput onSend={handleSend} />
+      <ChatInput
+        onSend={handleSend}
+        onPickFile={handlePickFile}
+        uploading={uploading}
+        pendingMedia={pendingMedia}
+        onRemoveMedia={() => setPendingMedia(null)}
+      />
     </div>
   );
 }
