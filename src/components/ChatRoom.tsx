@@ -5,6 +5,7 @@ import { getProfile, listMembers, signOut } from '@/lib/auth';
 import {
   extensionForBlob,
   fetchMessages,
+  fetchMessagesSince,
   sendMessage,
   subscribeToMessages,
   uploadMedia,
@@ -55,9 +56,29 @@ export default function ChatRoom({ initialUser, onLogout }: Props) {
       });
     });
 
+    // Fallback: catch any message realtime missed (connection drops, etc.).
+    // Only merges rows that aren't already present, so nothing re-renders otherwise.
+    const pollTimer = window.setInterval(async () => {
+      if (!active || document.hidden) return;
+      setMessages((prev) => {
+        if (prev.length === 0) return prev;
+        const latest = prev[prev.length - 1];
+        fetchMessagesSince(new Date(latest.createdAt).toISOString()).then((fresh) => {
+          if (!active || fresh.length === 0) return;
+          setMessages((current) => {
+            const known = new Set(current.map((m) => m.id));
+            const additions = fresh.filter((m) => !known.has(m.id));
+            return additions.length > 0 ? [...current, ...additions] : current;
+          });
+        });
+        return prev;
+      });
+    }, 2000);
+
     return () => {
       active = false;
       unsubscribe();
+      window.clearInterval(pollTimer);
     };
   }, [initialUser.id]);
 

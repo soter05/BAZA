@@ -21,7 +21,7 @@
 - Video note rendering: perfect circle bubble (rounded-full, aspect-square, object-cover), no player bars; tap to play/pause, duration badge when paused, mute/unmute control while playing.
 - Members list: header member count is a clickable button that also shows online count; opens a slide-in drawer listing all profiles, green "Online" dot/label for present users, online users sorted first; closes on Escape or outside click.
 - Graceful permission-denied messaging for mic/camera.
-- Patterns to preserve: inline media in bubbles, circular styling for video notes, clean minimal recorder indicators, drawer-over-modal for member lists.
+- Patterns to preserve: inline media in bubbles, circular styling for video notes, clean minimal recorder indicators, drawer-over-modal for member lists, append-without-flicker for incoming messages (no re-render churn when polling finds nothing new).
 
 ## Decisions, constraints & rationale
 
@@ -29,7 +29,8 @@
 - All media uploads (images, videos, audio, video notes) go to public Supabase Storage bucket `chat-media` with unique filenames under per-user folders (`user_id/…`) to prevent overwrites; uploads are skipped when the recorded Blob is empty, with a visible error instead.
 - `messages.media_type` values: `'text'`, `'image'`, `'video'`, `'voice'`, `'video_note'`; check constraint applied via migration to live DB.
 - `duration` column on `messages` so players can show clip length immediately.
-- Realtime on `messages`: database side ensured via `ALTER PUBLICATION supabase_realtime ADD TABLE messages` + `REPLICA IDENTITY FULL`; frontend uses `supabase.channel('public:messages')` with `postgres_changes` INSERT handler — malformed payloads ignored, dedupe by message id before append, auto-scroll to bottom, connection-drop logging.
+- Realtime on `messages`: `REPLICA IDENTITY FULL` and publication membership were re-applied and verified live on the connected DB after user reported refresh-required delivery; frontend uses `supabase.channel('public:messages')` with `postgres_changes` INSERT handler — malformed payloads ignored, dedupe by message id before append, auto-scroll to bottom, connection-drop logging.
+- Fallback polling added (user-requested): every 2s while tab is visible, fetch messages created after the latest held timestamp and append only missing ones; no DOM changes when nothing new — no flicker.
 - Video-note recorder: dynamic MIME detection (`video/webm;codecs=vp8,opus` → `video/webm` → `video/mp4` → plain `new MediaRecorder(stream)` fallback for iOS Safari); `start(250)` timesliced chunk capture so quick stops don't lose data; all camera/mic tracks stopped on send/cancel via `getTracks().forEach(track => track.stop())`; correct content-type on upload.
 - Voice recording via MediaRecorder + `getUserMedia`; audio formats depend on browser support (.webm/.ogg/.mp4); video notes recorded at 480×480, front camera (`facingMode: 'user'`, mirrored preview), max 60 seconds.
 - Presence: Supabase Realtime Presence (`channel.track(...)`) on a shared channel drives online status in the members drawer.
@@ -42,5 +43,6 @@
 - Assumed anon key + RLS policies are sufficient (no custom auth beyond Supabase auth).
 - Public bucket chosen per request; assume public read of media URLs is acceptable.
 - No file-size limits yet; video notes capped at 60s by design; no limit on media count per message.
+- Realtime delivery issue reported fixed after DB verification + frontend dedupe + polling fallback; verify end-to-end with two browser windows and confirm polling causes no visible flicker.
 - Presence and video-note recording not fully exercised end-to-end — verify with two browser windows (green dots) and a real device (camera/mic behavior).
 - Brand/visual identity details still unspecified.

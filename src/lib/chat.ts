@@ -93,6 +93,18 @@ export async function sendMessage(
   return toMessage(data as MessageRow);
 }
 
+export async function fetchMessagesSince(isoTimestamp: string): Promise<Message[]> {
+  const { data, error } = await supabase
+    .from('messages')
+    .select(MESSAGE_COLUMNS)
+    .gt('created_at', isoTimestamp)
+    .order('created_at', { ascending: true })
+    .limit(100);
+
+  if (error || !data) return [];
+  return (data as MessageRow[]).map(toMessage);
+}
+
 export function subscribeToMessages(onMessage: (msg: Message) => void) {
   const channel = supabase
     .channel('public:messages')
