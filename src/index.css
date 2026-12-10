@@ -50,3 +50,15 @@ body {
 .animate-fade {
   animation: fade-in 0.25s ease-out;
 }
+
+@keyframes slide-in-right {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+.animate-slide-in {
+  animation: slide-in-right 0.22s ease-out;
+}

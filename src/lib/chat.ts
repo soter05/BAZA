@@ -95,15 +95,21 @@ export async function sendMessage(
 
 export function subscribeToMessages(onMessage: (msg: Message) => void) {
   const channel = supabase
-    .channel('bunker-messages')
+    .channel('public:messages')
     .on(
       'postgres_changes',
       { event: 'INSERT', schema: 'public', table: 'messages' },
       (payload) => {
-        onMessage(toMessage(payload.new as unknown as MessageRow));
+        const row = payload.new as Partial<MessageRow> | null;
+        if (!row?.id) return;
+        onMessage(toMessage(row as MessageRow));
       }
     )
-    .subscribe();
+    .subscribe((status) => {
+      if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+        console.error('Realtime subscription problem:', status);
+      }
+    });
 
   return () => {
     supabase.removeChannel(channel);

@@ -13,6 +13,8 @@ import {
 import MessageList from '@/components/MessageList';
 import ChatInput from '@/components/ChatInput';
 import VideoNoteRecorder from '@/components/VideoNoteRecorder';
+import MembersDrawer from '@/components/MembersDrawer';
+import { usePresence } from '@/hooks/usePresence';
 
 interface Props {
   initialUser: User;
@@ -27,6 +29,8 @@ export default function ChatRoom({ initialUser, onLogout }: Props) {
   const [uploading, setUploading] = useState(false);
   const [pendingMedia, setPendingMedia] = useState<MediaUpload | null>(null);
   const [videoNoteOpen, setVideoNoteOpen] = useState(false);
+  const [membersOpen, setMembersOpen] = useState(false);
+  const onlineIds = usePresence(user.id);
 
   useEffect(() => {
     let active = true;
@@ -150,14 +154,18 @@ export default function ChatRoom({ initialUser, onLogout }: Props) {
         <div className="h-10 w-10 rounded-full bg-gradient-to-br from-tg-accent to-tg-accentDown flex items-center justify-center shrink-0">
           <Users className="h-5 w-5 text-white" />
         </div>
-        <div className="flex-1 min-w-0">
+        <button
+          onClick={() => setMembersOpen(true)}
+          title="Show members"
+          className="flex-1 min-w-0 text-left"
+        >
           <h1 className="font-semibold text-[15px] leading-tight truncate">The Bunker</h1>
           <p className="text-xs text-tg-muted truncate">
             {members.length > 0
-              ? `${members.length} member${members.length === 1 ? '' : 's'}`
+              ? `${members.length} member${members.length === 1 ? '' : 's'} · ${Math.max(1, onlineIds.length)} online`
               : 'Loading members...'}
           </p>
-        </div>
+        </button>
         <button
           onClick={handleLogout}
           title="Log out"
@@ -178,6 +186,14 @@ export default function ChatRoom({ initialUser, onLogout }: Props) {
             <X className="h-4 w-4" />
           </button>
         </div>
+      )}
+
+      {membersOpen && (
+        <MembersDrawer
+          members={members}
+          onlineIds={onlineIds}
+          onClose={() => setMembersOpen(false)}
+        />
       )}
 
       <MessageList messages={messages} currentUserId={user.id} />
