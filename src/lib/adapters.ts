@@ -5,7 +5,9 @@ export function toUser(id: string, username: string): User {
 }
 
 export function toMediaType(value: string): MediaType {
-  return value === 'image' || value === 'video' ? value : 'text';
+  return value === 'image' || value === 'video' || value === 'voice' || value === 'video_note'
+    ? value
+    : 'text';
 }
 
 export function toMessage(row: {
@@ -15,6 +17,7 @@ export function toMessage(row: {
   content: string;
   media_url: string | null;
   media_type: string;
+  media_duration: number | null;
   created_at: string;
 }): Message {
   return {
@@ -24,6 +27,7 @@ export function toMessage(row: {
     text: row.content,
     mediaUrl: row.media_url,
     mediaType: toMediaType(row.media_type),
+    mediaDuration: row.media_duration,
     createdAt: new Date(row.created_at).getTime(),
   };
 }

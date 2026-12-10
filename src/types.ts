@@ -4,7 +4,7 @@ export interface User {
   joinedAt: number;
 }
 
-export type MediaType = 'text' | 'image' | 'video';
+export type MediaType = 'text' | 'image' | 'video' | 'voice' | 'video_note';
 
 export interface Message {
   id: string;
@@ -13,5 +13,6 @@ export interface Message {
   text: string;
   mediaUrl: string | null;
   mediaType: MediaType;
+  mediaDuration: number | null;
   createdAt: number;
 }

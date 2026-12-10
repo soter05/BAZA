@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
+import VoicePlayer from '@/components/VoicePlayer';
+import VideoNotePlayer from '@/components/VideoNotePlayer';
 import type { Message } from '@/types';
 
 function formatTime(ts: number) {
@@ -109,6 +111,16 @@ export default function MessageList({ messages, currentUserId }: Props) {
                       preload="metadata"
                       className="max-h-72 w-auto rounded-xl mb-1 border border-white/10"
                     />
+                  )}
+                  {m.mediaUrl && m.mediaType === 'voice' && (
+                    <div className="mb-1">
+                      <VoicePlayer url={m.mediaUrl} duration={m.mediaDuration} />
+                    </div>
+                  )}
+                  {m.mediaUrl && m.mediaType === 'video_note' && (
+                    <div className="flex justify-center py-1 mb-1">
+                      <VideoNotePlayer url={m.mediaUrl} duration={m.mediaDuration} />
+                    </div>
                   )}
                   {hasText && (
                     <div className="whitespace-pre-wrap break-words">{m.text}</div>

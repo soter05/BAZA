@@ -3,6 +3,7 @@ import { LogOut, Users, X } from 'lucide-react';
 import type { Message, User } from '@/types';
 import { getProfile, listMembers, signOut } from '@/lib/auth';
 import {
+  extensionForBlob,
   fetchMessages,
   sendMessage,
   subscribeToMessages,
@@ -11,6 +12,7 @@ import {
 } from '@/lib/chat';
 import MessageList from '@/components/MessageList';
 import ChatInput from '@/components/ChatInput';
+import VideoNoteRecorder from '@/components/VideoNoteRecorder';
 
 interface Props {
   initialUser: User;
@@ -24,6 +26,7 @@ export default function ChatRoom({ initialUser, onLogout }: Props) {
   const [sendError, setSendError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [pendingMedia, setPendingMedia] = useState<MediaUpload | null>(null);
+  const [videoNoteOpen, setVideoNoteOpen] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -57,13 +60,71 @@ export default function ChatRoom({ initialUser, onLogout }: Props) {
   const handlePickFile = async (file: File) => {
     setSendError(null);
     setUploading(true);
-    const result = await uploadMedia(user.id, file);
+    const isImage = file.type.startsWith('image/');
+    const result = await uploadMedia(user.id, file, {
+      type: isImage ? 'image' : 'video',
+      extension: file.name.includes('.') ? file.name.split('.').pop()!.toLowerCase() : 'bin',
+    });
     setUploading(false);
     if (result.error || !result.upload) {
       setSendError(result.error ?? 'Upload failed. Please try again.');
       return;
     }
     setPendingMedia(result.upload);
+  };
+
+  const handleSendVoice = async (blob: Blob, duration: number) => {
+    setSendError(null);
+    setUploading(true);
+    const result = await uploadMedia(user.id, blob, {
+      type: 'voice',
+      extension: extensionForBlob(blob, 'webm'),
+    });
+    if (result.error || !result.upload) {
+      setUploading(false);
+      setSendError(result.error ?? 'Upload failed. Please try again.');
+      return;
+    }
+    const msg = await sendMessage(user.id, user.username, '', {
+      ...result.upload,
+      duration,
+    });
+    setUploading(false);
+    if (!msg) {
+      setSendError('Voice message failed to send. Check your connection and try again.');
+      return;
+    }
+    setMessages((prev) => {
+      if (prev.some((m) => m.id === msg.id)) return prev;
+      return [...prev, msg];
+    });
+  };
+
+  const handleSendVideoNote = async (blob: Blob, duration: number) => {
+    setSendError(null);
+    setUploading(true);
+    const result = await uploadMedia(user.id, blob, {
+      type: 'video_note',
+      extension: extensionForBlob(blob, 'webm'),
+    });
+    if (result.error || !result.upload) {
+      setUploading(false);
+      setSendError(result.error ?? 'Upload failed. Please try again.');
+      return;
+    }
+    const msg = await sendMessage(user.id, user.username, '', {
+      ...result.upload,
+      duration,
+    });
+    setUploading(false);
+    if (!msg) {
+      setSendError('Video note failed to send. Check your connection and try again.');
+      return;
+    }
+    setMessages((prev) => {
+      if (prev.some((m) => m.id === msg.id)) return prev;
+      return [...prev, msg];
+    });
   };
 
   const handleSend = async (text: string, media?: MediaUpload) => {
@@ -124,10 +185,21 @@ export default function ChatRoom({ initialUser, onLogout }: Props) {
       <ChatInput
         onSend={handleSend}
         onPickFile={handlePickFile}
+        onSendVoice={handleSendVoice}
+        onOpenVideoNote={() => setVideoNoteOpen(true)}
         uploading={uploading}
         pendingMedia={pendingMedia}
         onRemoveMedia={() => setPendingMedia(null)}
+        onError={setSendError}
       />
+
+      {videoNoteOpen && (
+        <VideoNoteRecorder
+          onComplete={handleSendVideoNote}
+          onError={setSendError}
+          onClose={() => setVideoNoteOpen(false)}
+        />
+      )}
     </div>
   );
 }

@@ -21,8 +21,9 @@ CREATE TABLE IF NOT EXISTS messages (
   content text NOT NULL DEFAULT '',
   media_url text,
   media_type text NOT NULL DEFAULT 'text',
+  media_duration integer,
   created_at timestamptz NOT NULL DEFAULT now(),
-  CONSTRAINT messages_media_type_check CHECK (media_type IN ('text', 'image', 'video'))
+  CONSTRAINT messages_media_type_check CHECK (media_type IN ('text', 'image', 'video', 'voice', 'video_note'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages (created_at);
@@ -42,8 +43,30 @@ BEGIN
   ) THEN
     ALTER TABLE messages ADD COLUMN media_type text NOT NULL DEFAULT 'text';
   END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'messages' AND column_name = 'media_duration'
+  ) THEN
+    ALTER TABLE messages ADD COLUMN media_duration integer;
+  END IF;
 END;
-$$;
+$;
+
+-- Upgrade the media_type constraint on older installs (allow voice + video_note)
+DO $
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint c
+    WHERE c.conname = 'messages_media_type_check'
+      AND c.conrelid = 'messages'::regclass
+      AND pg_get_constraintdef(c.oid) NOT LIKE '%video_note%'
+  ) THEN
+    ALTER TABLE messages DROP CONSTRAINT messages_media_type_check;
+    ALTER TABLE messages ADD CONSTRAINT messages_media_type_check
+      CHECK (media_type IN ('text', 'image', 'video', 'voice', 'video_note'));
+  END IF;
+END;
+$;
 
 -- ------------------------------------------------------------
 -- 2. ROW LEVEL SECURITY: enable + grants
@@ -157,5 +180,5 @@ WITH CHECK (
   AND (storage.foldername(name))[1] = auth.uid()::text
 );
 -- ============================================================
--- Done. Reload the app and photo/video messaging will work.
+-- Done. Reload the app and all messaging features will work.
 -- ============================================================
