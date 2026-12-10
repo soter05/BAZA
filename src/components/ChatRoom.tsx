@@ -1,0 +1,106 @@
+import { useEffect, useState } from 'react';
+import { LogOut, Users, X } from 'lucide-react';
+import type { Message, User } from '@/types';
+import { getProfile, listMembers, signOut } from '@/lib/auth';
+import { fetchMessages, sendMessage, subscribeToMessages } from '@/lib/chat';
+import MessageList from '@/components/MessageList';
+import ChatInput from '@/components/ChatInput';
+
+interface Props {
+  initialUser: User;
+  onLogout: () => void;
+}
+
+export default function ChatRoom({ initialUser, onLogout }: Props) {
+  const [user, setUser] = useState<User>(initialUser);
+  const [members, setMembers] = useState<User[]>([]);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [sendError, setSendError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+
+    getProfile(initialUser.id).then((profile) => {
+      if (active && profile) setUser(profile);
+    });
+
+    listMembers().then((m) => {
+      if (active) setMembers(m);
+    });
+
+    fetchMessages().then((msgs) => {
+      if (active) setMessages(msgs);
+    });
+
+    const unsubscribe = subscribeToMessages((incoming) => {
+      if (!active) return;
+      setMessages((prev) => {
+        if (prev.some((m) => m.id === incoming.id)) return prev;
+        return [...prev, incoming];
+      });
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [initialUser.id]);
+
+  const handleSend = async (text: string) => {
+    setSendError(null);
+    const msg = await sendMessage(user.id, user.username, text);
+    if (!msg) {
+      setSendError('Message failed to send. Check your connection and try again.');
+      return;
+    }
+    setMessages((prev) => {
+      if (prev.some((m) => m.id === msg.id)) return prev;
+      return [...prev, msg];
+    });
+  };  const handleLogout = async () => {
+    await signOut();
+    onLogout();
+  };
+
+  return (
+    <div className="h-dvh flex flex-col">
+      <header className="flex items-center gap-3 px-4 py-2.5 bg-tg-panel border-b border-white/5 shadow-sm">
+        <div className="h-10 w-10 rounded-full bg-gradient-to-br from-tg-accent to-tg-accentDown flex items-center justify-center shrink-0">
+          <Users className="h-5 w-5 text-white" />
+        </div>
+        <div className="flex-1 min-w-0">
+          <h1 className="font-semibold text-[15px] leading-tight truncate">The Bunker</h1>
+          <p className="text-xs text-tg-muted truncate">
+            {members.length > 0
+              ? `${members.length} member${members.length === 1 ? '' : 's'}`
+              : 'Loading members...'}
+          </p>
+        </div>
+        <button
+          onClick={handleLogout}
+          title="Log out"
+          className="h-10 w-10 flex items-center justify-center rounded-full text-tg-muted hover:text-white hover:bg-white/5 active:scale-90 transition-all"
+        >
+          <LogOut className="h-5 w-5" />
+        </button>
+      </header>
+
+      {sendError && (
+        <div className="flex items-center justify-between gap-2 px-4 py-2 bg-red-950/60 border-t border-red-900/50 text-sm text-red-300">
+          <span>{sendError}</span>
+          <button
+            onClick={() => setSendError(null)}
+            className="text-red-400 hover:text-white shrink-0"
+            title="Dismiss"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      <MessageList messages={messages} currentUserId={user.id} />
+
+      <ChatInput onSend={handleSend} />
+    </div>
+  );
+}
