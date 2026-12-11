@@ -1,17 +1,22 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { LogOut, Users, X } from 'lucide-react';
-import type { Message, User } from '@/types';
+import type { Message, MessageReaction, ReactionEmoji, User } from '@/types';
 import { getProfile, listMembers, signOut } from '@/lib/auth';
 import {
+  deleteMessage,
+  editMessage,
   extensionForBlob,
   fetchMessages,
   fetchMessagesSince,
+  fetchReactions,
   sendMessage,
-  subscribeToMessages,
+  setPinned,
+  subscribeToMessageChanges,
+  toggleReaction,
   uploadMedia,
   type MediaUpload,
 } from '@/lib/chat';
-import MessageList from '@/components/MessageList';
+import MessageList, { type ReactionGroup } from '@/components/MessageList';
 import ChatInput from '@/components/ChatInput';
 import VideoNoteRecorder from '@/components/VideoNoteRecorder';
 import MembersDrawer from '@/components/MembersDrawer';
@@ -22,16 +27,46 @@ interface Props {
   onLogout: () => void;
 }
 
+function groupReactions(
+  reactions: MessageReaction[],
+  currentUserId: string
+): Map<string, ReactionGroup[]> {
+  const map = new Map<string, Map<ReactionEmoji, { count: number; mine: boolean }>>();
+  for (const r of reactions) {
+    const perMessage = map.get(r.messageId) ?? new Map();
+    const entry = perMessage.get(r.emoji) ?? { count: 0, mine: false };
+    entry.count += 1;
+    if (r.userId === currentUserId) entry.mine = true;
+    perMessage.set(r.emoji, entry);
+    map.set(r.messageId, perMessage);
+  }
+  const result = new Map<string, ReactionGroup[]>();
+  for (const [messageId, perMessage] of map) {
+    result.set(
+      messageId,
+      [...perMessage.entries()]
+        .map(([emoji, e]) => ({ emoji, count: e.count, mine: e.mine }))
+        .sort((a, b) => b.count - a.count)
+    );
+  }
+  return result;
+}
+
 export default function ChatRoom({ initialUser, onLogout }: Props) {
   const [user, setUser] = useState<User>(initialUser);
   const [members, setMembers] = useState<User[]>([]);
   const [messages, setMessages] = useState<Message[]>([]);
+  const [reactions, setReactions] = useState<MessageReaction[]>([]);
   const [sendError, setSendError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [pendingMedia, setPendingMedia] = useState<MediaUpload | null>(null);
   const [videoNoteOpen, setVideoNoteOpen] = useState(false);
   const [membersOpen, setMembersOpen] = useState(false);
+  const [replyTarget, setReplyTarget] = useState<Message | null>(null);
+  const [editingMessage, setEditingMessage] = useState<Message | null>(null);
   const onlineIds = usePresence(user.id);
+  const messagesRef = useRef<Message[]>([]);
+  messagesRef.current = messages;
 
   useEffect(() => {
     let active = true;
@@ -48,30 +83,51 @@ export default function ChatRoom({ initialUser, onLogout }: Props) {
       if (active) setMessages(msgs);
     });
 
-    const unsubscribe = subscribeToMessages((incoming) => {
-      if (!active) return;
-      setMessages((prev) => {
-        if (prev.some((m) => m.id === incoming.id)) return prev;
-        return [...prev, incoming];
-      });
+    fetchReactions().then((rs) => {
+      if (active) setReactions(rs);
+    });
+
+    const unsubscribe = subscribeToMessageChanges({
+      onInsert: (incoming) => {
+        if (!active) return;
+        setMessages((prev) => {
+          if (prev.some((m) => m.id === incoming.id)) return prev;
+          return [...prev, incoming];
+        });
+      },
+      onUpdate: (updated) => {
+        if (!active) return;
+        setMessages((prev) =>
+          prev.map((m) => (m.id === updated.id ? { ...updated } : m))
+        );
+      },
+      onDelete: (messageId) => {
+        if (!active) return;
+        setMessages((prev) => prev.filter((m) => m.id !== messageId));
+        setReactions((prev) => prev.filter((r) => r.messageId !== messageId));
+      },
+      onReaction: (reaction) => {
+        if (!active || !reaction) return;
+        setReactions((prev) => {
+          if (prev.some((r) => r.id === reaction.id)) return prev;
+          return [...prev, reaction];
+        });
+      },
     });
 
     // Fallback: catch any message realtime missed (connection drops, etc.).
     // Only merges rows that aren't already present, so nothing re-renders otherwise.
     const pollTimer = window.setInterval(async () => {
       if (!active || document.hidden) return;
+      const current = messagesRef.current;
+      if (current.length === 0) return;
+      const latest = current[current.length - 1];
+      const fresh = await fetchMessagesSince(new Date(latest.createdAt).toISOString());
+      if (!active || fresh.length === 0) return;
       setMessages((prev) => {
-        if (prev.length === 0) return prev;
-        const latest = prev[prev.length - 1];
-        fetchMessagesSince(new Date(latest.createdAt).toISOString()).then((fresh) => {
-          if (!active || fresh.length === 0) return;
-          setMessages((current) => {
-            const known = new Set(current.map((m) => m.id));
-            const additions = fresh.filter((m) => !known.has(m.id));
-            return additions.length > 0 ? [...current, ...additions] : current;
-          });
-        });
-        return prev;
+        const known = new Set(prev.map((m) => m.id));
+        const additions = fresh.filter((m) => !known.has(m.id));
+        return additions.length > 0 ? [...prev, ...additions] : prev;
       });
     }, 2000);
 
@@ -81,6 +137,17 @@ export default function ChatRoom({ initialUser, onLogout }: Props) {
       window.clearInterval(pollTimer);
     };
   }, [initialUser.id]);
+
+  const reactionsByMessage = useMemo(
+    () => groupReactions(reactions, user.id),
+    [reactions, user.id]
+  );
+
+  const pinnedMessage = useMemo(() => {
+    const pinned = messages.filter((m) => m.pinned);
+    if (pinned.length === 0) return null;
+    return pinned[pinned.length - 1]; // newest pin wins as the single banner
+  }, [messages]);
 
   const handlePickFile = async (file: File) => {
     setSendError(null);
@@ -158,9 +225,22 @@ export default function ChatRoom({ initialUser, onLogout }: Props) {
   };
 
   const handleSend = async (text: string, media?: MediaUpload) => {
+    // Edit mode: the composer's only submit route while editing
+    if (editingMessage) {
+      const ok = await editMessage(editingMessage.id, text);
+      if (!ok) {
+        setSendError('Could not save the edit. Please try again.');
+        return;
+      }
+      setEditingMessage(null);
+      return;
+    }
+
     setSendError(null);
+    const repliedTo = replyTarget?.id ?? null;
     setPendingMedia(null);
-    const msg = await sendMessage(user.id, user.username, text, media);
+    setReplyTarget(null);
+    const msg = await sendMessage(user.id, user.username, text, media, repliedTo);
     if (!msg) {
       setSendError('Message failed to send. Check your connection and try again.');
       return;
@@ -169,7 +249,68 @@ export default function ChatRoom({ initialUser, onLogout }: Props) {
       if (prev.some((m) => m.id === msg.id)) return prev;
       return [...prev, msg];
     });
-  };  const handleLogout = async () => {
+  };
+
+  const handleReact = async (messageId: string, emoji: ReactionEmoji) => {
+    // Optimistic: flip the vote locally, then confirm with the server
+    const mine = reactions.some(
+      (r) => r.messageId === messageId && r.userId === user.id && r.emoji === emoji
+    );
+    if (mine) {
+      setReactions((prev) =>
+        prev.filter(
+          (r) => !(r.messageId === messageId && r.userId === user.id && r.emoji === emoji)
+        )
+      );
+    } else {
+      setReactions((prev) => [
+        ...prev,
+        { id: `optimistic-${emoji}-${messageId}`, messageId, userId: user.id, emoji },
+      ]);
+    }
+
+    const result = await toggleReaction(messageId, user.id, emoji);
+    if (result.error) {
+      setSendError('Could not save that reaction. Please try again.');
+      setReactions((prev) =>
+        prev.filter((r) => !r.id.startsWith('optimistic-') || r.messageId !== messageId)
+      );
+      return;
+    }
+    setReactions((prev) => prev.filter((r) => !r.id.startsWith('optimistic-')));
+    // Realtime + our optimistic state agree; server list is reconciled by event
+  };
+
+  const handleDelete = async (m: Message) => {
+    if (!window.confirm('Delete this message? This cannot be undone.')) return;
+    const ok = await deleteMessage(m.id);
+    if (!ok) {
+      setSendError('Could not delete the message. Please try again.');
+      return;
+    }
+    setMessages((prev) => prev.filter((x) => x.id !== m.id));
+  };
+
+  const handleTogglePin = async (m: Message) => {
+    const ok = await setPinned(m.id, !m.pinned);
+    if (!ok) {
+      setSendError('Could not update the pin. Please try again.');
+      return;
+    }
+    setMessages((prev) => prev.map((x) => (x.id === m.id ? { ...x, pinned: !m.pinned } : x)));
+  };
+
+  const handleStartEdit = (m: Message) => {
+    setReplyTarget(null);
+    setEditingMessage(m);
+  };
+
+  const handleReply = (m: Message) => {
+    setEditingMessage(null);
+    setReplyTarget(m);
+  };
+
+  const handleLogout = async () => {
     await signOut();
     onLogout();
   };
@@ -222,7 +363,21 @@ export default function ChatRoom({ initialUser, onLogout }: Props) {
         />
       )}
 
-      <MessageList messages={messages} currentUserId={user.id} />
+      <MessageList
+        messages={messages}
+        currentUserId={user.id}
+        reactionsByMessage={reactionsByMessage}
+        replyTarget={replyTarget}
+        editingMessage={editingMessage}
+        pinnedMessage={pinnedMessage}
+        onReact={handleReact}
+        onReply={handleReply}
+        onStartEdit={handleStartEdit}
+        onDelete={handleDelete}
+        onTogglePin={handleTogglePin}
+        onCancelReply={() => setReplyTarget(null)}
+        onCancelEdit={() => setEditingMessage(null)}
+      />
 
       <ChatInput
         onSend={handleSend}
@@ -233,6 +388,10 @@ export default function ChatRoom({ initialUser, onLogout }: Props) {
         pendingMedia={pendingMedia}
         onRemoveMedia={() => setPendingMedia(null)}
         onError={setSendError}
+        replyTarget={replyTarget}
+        onCancelReply={() => setReplyTarget(null)}
+        editingMessage={editingMessage}
+        onCancelEdit={() => setEditingMessage(null)}
       />
 
       {videoNoteOpen && (

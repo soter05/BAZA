@@ -15,4 +15,18 @@ export interface Message {
   mediaType: MediaType;
   mediaDuration: number | null;
   createdAt: number;
+  replyToId: string | null;
+  edited: boolean;
+  pinned: boolean;
+}
+
+export type ReactionEmoji = '👍' | '❤️' | '😂' | '🔥' | '😢' | '👎';
+
+export const REACTION_EMOJIS: ReactionEmoji[] = ['👍', '❤️', '😂', '🔥', '😢', '👎'];
+
+export interface MessageReaction {
+  id: string;
+  messageId: string;
+  userId: string;
+  emoji: ReactionEmoji;
 }

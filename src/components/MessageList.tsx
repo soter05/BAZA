@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { X } from 'lucide-react';
+import { CornerUpLeft, Pencil, Pin, PinOff, Smile, Trash2, X } from 'lucide-react';
 import VoicePlayer from '@/components/VoicePlayer';
 import VideoNotePlayer from '@/components/VideoNotePlayer';
-import type { Message } from '@/types';
+import { REACTION_EMOJIS, type Message, type ReactionEmoji } from '@/types';
 
 function formatTime(ts: number) {
   return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -19,14 +19,49 @@ function formatDay(ts: number) {
   return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
 }
 
+export interface ReactionGroup {
+  emoji: ReactionEmoji;
+  count: number;
+  mine: boolean;
+}
+
 interface Props {
   messages: Message[];
   currentUserId: string;
+  reactionsByMessage: Map<string, ReactionGroup[]>;
+  replyTarget: Message | null;
+  editingMessage: Message | null;
+  pinnedMessage: Message | null;
+  onReact: (messageId: string, emoji: ReactionEmoji) => void;
+  onReply: (message: Message) => void;
+  onStartEdit: (message: Message) => void;
+  onDelete: (message: Message) => void;
+  onTogglePin: (message: Message) => void;
+  onCancelReply: () => void;
+  onCancelEdit: () => void;
 }
 
-export default function MessageList({ messages, currentUserId }: Props) {
+export default function MessageList({
+  messages,
+  currentUserId,
+  reactionsByMessage,
+  replyTarget,
+  editingMessage,
+  pinnedMessage,
+  onReact,
+  onReply,
+  onStartEdit,
+  onDelete,
+  onTogglePin,
+  onCancelReply,
+  onCancelEdit,
+}: Props) {
   const bottomRef = useRef<HTMLDivElement>(null);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [pickerFor, setPickerFor] = useState<string | null>(null);
+  const [highlightId, setHighlightId] = useState<string | null>(null);
+
+  const messageRefs = useRef(new Map<string, HTMLDivElement>());
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -41,7 +76,27 @@ export default function MessageList({ messages, currentUserId }: Props) {
     return () => window.removeEventListener('keydown', onKey);
   }, [lightboxUrl]);
 
-  let lastDay = '';
+  useEffect(() => {
+    if (!pickerFor) return;
+    const close = () => setPickerFor(null);
+    window.addEventListener('scroll', close, true);
+    return () => window.removeEventListener('scroll', close, true);
+  }, [pickerFor]);
+
+  const jumpTo = (messageId: string) => {
+    const el = messageRefs.current.get(messageId);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setHighlightId(messageId);
+    window.setTimeout(() => setHighlightId((cur) => (cur === messageId ? null : cur)), 1600);
+  };
+
+  const byId = new Map(messages.map((m) => [m.id, m]));
+
+  const picker =
+    'absolute bottom-full z-20 mb-1 flex items-center gap-0.5 rounded-full bg-tg-raised border border-white/10 px-1.5 py-1 shadow-xl shadow-black/40';
+  const actionBtn =
+    'h-7 w-7 flex items-center justify-center rounded-full bg-tg-raised/95 text-tg-muted hover:text-tg-accent hover:bg-white/10 active:scale-90 transition-all shadow-lg shadow-black/30';
 
   return (
     <div className="flex-1 overflow-y-auto chat-scroll px-3 py-4">
@@ -50,9 +105,43 @@ export default function MessageList({ messages, currentUserId }: Props) {
           <div className="h-16 w-16 rounded-full bg-tg-panel flex items-center justify-center mb-4">
             <span className="text-2xl">👋</span>
           </div>
-          <p className="text-sm text-tg-muted">
-            No messages yet. Say hi to the group.
-          </p>
+          <p className="text-sm text-tg-muted">No messages yet. Say hi to the group.</p>
+        </div>
+      )}
+
+      {pinnedMessage && (
+        <div className="sticky top-0 z-10 -mx-3 mb-3 px-3">
+          <button
+            type="button"
+            onClick={() => jumpTo(pinnedMessage.id)}
+            className="w-full flex items-center gap-2.5 rounded-xl bg-tg-panel/95 backdrop-blur border border-white/10 px-3 py-2 text-left shadow-lg shadow-black/30 hover:bg-tg-raised transition-colors"
+          >
+            <Pin className="h-4 w-4 text-tg-accent shrink-0" />
+            <span className="text-xs font-semibold text-tg-accent shrink-0">
+              {pinnedMessage.senderName}
+            </span>
+            <span className="flex-1 min-w-0 text-xs text-tg-muted truncate">
+              {pinnedMessage.text || (pinnedMessage.mediaUrl ? 'Media message' : 'Message')}
+            </span>
+            <span
+              role="button"
+              tabIndex={0}
+              title="Unpin"
+              onClick={(e) => {
+                e.stopPropagation();
+                onTogglePin(pinnedMessage);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.stopPropagation();
+                  onTogglePin(pinnedMessage);
+                }
+              }}
+              className="h-6 w-6 flex items-center justify-center rounded-full text-tg-muted hover:text-white hover:bg-white/10 shrink-0"
+            >
+              <PinOff className="h-3.5 w-3.5" />
+            </span>
+          </button>
         </div>
       )}
 
@@ -62,12 +151,14 @@ export default function MessageList({ messages, currentUserId }: Props) {
           const prev = messages[i - 1];
           const isFirstOfGroup = !prev || prev.senderId !== m.senderId;
           const day = formatDay(m.createdAt);
-          const showDay = day !== lastDay;
-          lastDay = day;
+          const showDay = day !== (prev ? formatDay(prev.createdAt) : '');
           const hasText = m.text.length > 0;
+          const quoted = m.replyToId ? byId.get(m.replyToId) ?? null : null;
+          const reactionGroups = reactionsByMessage.get(m.id) ?? [];
+          const isHighlighted = highlightId === m.id;
 
           return (
-            <div key={m.id}>
+            <div key={m.id} id={`msg-${m.id}`} ref={(el) => { if (el) messageRefs.current.set(m.id, el); }}>
               {showDay && (
                 <div className="flex justify-center my-3">
                   <span className="text-[11px] text-white/60 bg-black/30 rounded-full px-3 py-1">
@@ -75,7 +166,11 @@ export default function MessageList({ messages, currentUserId }: Props) {
                   </span>
                 </div>
               )}
-              <div className={`flex ${mine ? 'justify-end' : 'justify-start'} ${isFirstOfGroup ? 'mt-2' : ''}`}>
+              <div
+                className={`group relative flex ${mine ? 'justify-end' : 'justify-start'} ${
+                  isFirstOfGroup ? 'mt-2' : ''
+                } transition-colors ${isHighlighted ? 'rounded-2xl bg-tg-accent/10' : ''}`}
+              >
                 <div
                   className={`max-w-[85%] sm:max-w-[70%] px-3 py-2 text-[15px] leading-snug animate-bubble ${
                     mine
@@ -88,6 +183,22 @@ export default function MessageList({ messages, currentUserId }: Props) {
                       {m.senderName}
                     </div>
                   )}
+
+                  {quoted && (
+                    <button
+                      type="button"
+                      onClick={() => jumpTo(quoted.id)}
+                      className="block w-full mb-1 rounded-lg border-l-2 border-tg-accent bg-black/20 px-2 py-1 text-left hover:bg-black/30 transition-colors"
+                    >
+                      <span className="block text-[11px] font-semibold text-tg-accent">
+                        {quoted.senderName}
+                      </span>
+                      <span className="block text-xs text-tg-muted truncate">
+                        {quoted.text || (quoted.mediaUrl ? 'Media message' : 'Message')}
+                      </span>
+                    </button>
+                  )}
+
                   {m.mediaUrl && m.mediaType === 'image' && (
                     <button
                       type="button"
@@ -117,17 +228,124 @@ export default function MessageList({ messages, currentUserId }: Props) {
                       <VoicePlayer url={m.mediaUrl} duration={m.mediaDuration} />
                     </div>
                   )}
-                  {m.mediaType === 'video_note' && (
+                  {m.mediaUrl && m.mediaType === 'video_note' && (
                     <div className="flex justify-center py-1 mb-1">
-                      <VideoNotePlayer url={m.mediaUrl ?? ''} duration={m.mediaDuration} />
+                      <VideoNotePlayer url={m.mediaUrl} duration={m.mediaDuration} />
                     </div>
                   )}
-                  {hasText && (
-                    <div className="whitespace-pre-wrap break-words">{m.text}</div>
-                  )}
+                  {hasText && <div className="whitespace-pre-wrap break-words">{m.text}</div>}
+
                   <div className="flex justify-end items-center gap-1 mt-0.5">
+                    {m.edited && <span className="text-[10px] text-white/50 italic">edited</span>}
                     <span className="text-[10px] text-white/50">{formatTime(m.createdAt)}</span>
                   </div>
+                </div>
+
+                {reactionGroups.length > 0 && (
+                  <div
+                    className={`absolute -bottom-2.5 flex items-center gap-0.5 ${
+                      mine ? 'left-3' : 'right-3'
+                    }`}
+                  >
+                    {reactionGroups.map((g) => (
+                      <button
+                        key={g.emoji}
+                        type="button"
+                        title={g.mine ? `Remove ${g.emoji}` : `React ${g.emoji}`}
+                        onClick={() => onReact(m.id, g.emoji)}
+                        className={`flex items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[11px] leading-none backdrop-blur transition-colors ${
+                          g.mine
+                            ? 'bg-tg-accent/25 border-tg-accent/60 text-white'
+                            : 'bg-tg-raised/90 border-white/10 text-tg-text hover:bg-tg-raised'
+                        }`}
+                      >
+                        <span>{g.emoji}</span>
+                        <span className="tabular-nums">{g.count}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div
+                  className={`absolute top-1/2 -translate-y-1/2 flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity ${
+                    mine ? 'left-2 flex-row' : 'right-2 flex-row-reverse'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    title="Add reaction"
+                    className={actionBtn}
+                    onClick={() => setPickerFor((cur) => (cur === m.id ? null : m.id))}
+                  >
+                    <Smile className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Reply"
+                    className={actionBtn}
+                    onClick={() => onReply(m)}
+                  >
+                    <CornerUpLeft className="h-4 w-4" />
+                  </button>
+                  {mine && hasText && m.mediaType === 'text' && (
+                    <button
+                      type="button"
+                      title="Edit message"
+                      className={actionBtn}
+                      onClick={() => onStartEdit(m)}
+                    >
+                      <Pencil className="h-4 w-4" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    title={m.pinned ? 'Unpin message' : 'Pin message'}
+                    className={actionBtn}
+                    onClick={() => onTogglePin(m)}
+                  >
+                    {m.pinned ? <PinOff className="h-4 w-4" /> : <Pin className="h-4 w-4" />}
+                  </button>
+                  {mine && (
+                    <button
+                      type="button"
+                      title="Delete message"
+                      className={`${actionBtn} hover:!text-red-400`}
+                      onClick={() => onDelete(m)}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  )}
+                  {pickerFor === m.id && (
+                    <div className={`${picker} ${mine ? 'left-0' : 'right-0'}`}>
+                      {REACTION_EMOJIS.map((emoji) => {
+                        const mineToo = reactionGroups.some((g) => g.emoji === emoji && g.mine);
+                        return (
+                          <button
+                            key={emoji}
+                            type="button"
+                            title={mineToo ? 'Remove reaction' : 'React'}
+                            onClick={() => {
+                              onReact(m.id, emoji);
+                              setPickerFor(null);
+                            }}
+                            className={`h-8 w-8 flex items-center justify-center rounded-full text-lg hover:bg-white/10 active:scale-90 transition-all ${
+                              mineToo ? 'bg-tg-accent/25' : ''
+                            }`}
+                          >
+                            {emoji}
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        title="Close"
+                        onClick={() => setPickerFor(null)}
+                        className="h-8 w-8 flex items-center justify-center rounded-full text-tg-muted hover:bg-white/10"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

@@ -1,4 +1,4 @@
-import type { Message, MediaType, User } from '@/types';
+import type { Message, MediaType, ReactionEmoji, User } from '@/types';
 
 export function toUser(id: string, username: string): User {
   return { id, username, joinedAt: 0 };
@@ -10,7 +10,7 @@ export function toMediaType(value: string): MediaType {
     : 'text';
 }
 
-export function toMessage(row: {
+export interface MessageRow {
   id: string;
   sender_id: string;
   sender_name: string;
@@ -18,8 +18,13 @@ export function toMessage(row: {
   media_url: string | null;
   media_type: string;
   media_duration: number | null;
+  reply_to_id: string | null;
+  edited: boolean;
+  pinned: boolean;
   created_at: string;
-}): Message {
+}
+
+export function toMessage(row: MessageRow): Message {
   return {
     id: row.id,
     senderId: row.sender_id,
@@ -29,5 +34,25 @@ export function toMessage(row: {
     mediaType: toMediaType(row.media_type),
     mediaDuration: row.media_duration,
     createdAt: new Date(row.created_at).getTime(),
+    replyToId: row.reply_to_id,
+    edited: row.edited,
+    pinned: row.pinned,
+  };
+}
+
+const VALID_EMOJIS: ReactionEmoji[] = ['👍', '❤️', '😂', '🔥', '😢', '👎'];
+
+export function toReaction(row: {
+  id: string;
+  message_id: string;
+  user_id: string;
+  emoji: string;
+}): { id: string; messageId: string; userId: string; emoji: ReactionEmoji } | null {
+  if (!VALID_EMOJIS.includes(row.emoji as ReactionEmoji)) return null;
+  return {
+    id: row.id,
+    messageId: row.message_id,
+    userId: row.user_id,
+    emoji: row.emoji as ReactionEmoji,
   };
 }

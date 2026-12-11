@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, ImagePlus, Mic, Send, Trash2, Video, X } from 'lucide-react';
+import { Check, ImagePlus, Mic, Pencil, Send, Trash2, Video, X, CornerUpLeft } from 'lucide-react';
 import type { MediaUpload } from '@/lib/chat';
+import type { Message } from '@/types';
 import { useMediaRecorder } from '@/hooks/useMediaRecorder';
 
 const ACCEPTED_TYPES =
@@ -20,6 +21,10 @@ interface Props {
   pendingMedia: MediaUpload | null;
   onRemoveMedia: () => void;
   onError: (message: string) => void;
+  replyTarget: Message | null;
+  onCancelReply: () => void;
+  editingMessage: Message | null;
+  onCancelEdit: () => void;
 }
 
 export default function ChatInput({
@@ -31,6 +36,10 @@ export default function ChatInput({
   pendingMedia,
   onRemoveMedia,
   onError,
+  replyTarget,
+  onCancelReply,
+  editingMessage,
+  onCancelEdit,
 }: Props) {
   const [value, setValue] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -49,10 +58,27 @@ export default function ChatInput({
     }
   }, [recorder]);
 
+  // Prefill the composer when entering edit mode
+  useEffect(() => {
+    if (editingMessage) setValue(editingMessage.text);
+  }, [editingMessage]);
+
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     if (uploading || recording) return;
     const text = value.trim();
+
+    if (editingMessage) {
+      if (!text || text === editingMessage.text) {
+        onCancelEdit();
+        setValue('');
+        return;
+      }
+      onSend(text); // ChatRoom routes this to the edit handler while editing
+      setValue('');
+      return;
+    }
+
     if (!text && !pendingMedia) return;
     onSend(text, pendingMedia ?? undefined);
     setValue('');
@@ -106,53 +132,102 @@ export default function ChatInput({
               e.target.value = '';
             }}
           />
-          <button
-            type="button"
-            title="Send photo"
-            disabled={uploading}
-            className={iconBtn}
-            onClick={() => fileInputRef.current?.click()}
-          >
-            <ImagePlus className="h-5 w-5" />
-          </button>
-          <button
-            type="button"
-            title="Record voice message"
-            disabled={uploading}
-            className={iconBtn}
-            onClick={() => recorder.start()}
-          >
-            <Mic className="h-5 w-5" />
-          </button>
-          <input
-            ref={videoInputRef}
-            type="file"
-            accept={ACCEPTED_TYPES}
-            className="hidden"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) onPickFile(file);
-              e.target.value = '';
-            }}
-          />
-          <button
-            type="button"
-            title="Record video note"
-            disabled={uploading}
-            className={iconBtn}
-            onClick={onOpenVideoNote}
-          >
-            <Video className="h-5 w-5" />
-          </button>
+          {!editingMessage && (
+            <>
+              <button
+                type="button"
+                title="Send photo"
+                disabled={uploading}
+                className={iconBtn}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <ImagePlus className="h-5 w-5" />
+              </button>
+              <button
+                type="button"
+                title="Record voice message"
+                disabled={uploading}
+                className={iconBtn}
+                onClick={() => recorder.start()}
+              >
+                <Mic className="h-5 w-5" />
+              </button>
+              <input
+                ref={videoInputRef}
+                type="file"
+                accept={ACCEPTED_TYPES}
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) onPickFile(file);
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                title="Record video note"
+                disabled={uploading}
+                className={iconBtn}
+                onClick={onOpenVideoNote}
+              >
+                <Video className="h-5 w-5" />
+              </button>
+            </>
+          )}
+          {editingMessage && (
+            <div className="h-10 w-10 flex items-center justify-center rounded-full bg-tg-raised text-tg-accent shrink-0">
+              <Pencil className="h-4 w-4" />
+            </div>
+          )}
 
           <div className="flex-1 flex flex-col gap-1.5">
+            {editingMessage && (
+              <div className="flex items-center gap-2 px-3 py-1.5 bg-tg-raised border-l-2 border-tg-accent rounded-xl text-xs">
+                <Pencil className="h-3.5 w-3.5 text-tg-accent shrink-0" />
+                <span className="text-tg-muted flex-1 min-w-0 truncate">
+                  Editing: {editingMessage.text || 'message'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onCancelEdit();
+                    setValue('');
+                  }}
+                  title="Cancel edit"
+                  className="text-tg-muted hover:text-white transition-colors shrink-0"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+            {!editingMessage && replyTarget && (
+              <div className="flex items-center gap-2 px-3 py-1.5 bg-tg-raised border-l-2 border-tg-accent rounded-xl text-xs">
+                <CornerUpLeft className="h-3.5 w-3.5 text-tg-accent shrink-0" />
+                <div className="flex-1 min-w-0">
+                  <span className="block text-tg-accent font-medium">
+                    Replying to {replyTarget.senderName}
+                  </span>
+                  <span className="block text-tg-muted truncate">
+                    {replyTarget.text || (replyTarget.mediaUrl ? 'Media message' : 'Message')}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={onCancelReply}
+                  title="Cancel reply"
+                  className="text-tg-muted hover:text-white transition-colors shrink-0"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
             {uploading && (
               <div className="flex items-center gap-2 px-3 py-1.5 bg-tg-raised rounded-xl text-xs text-tg-muted">
                 <span className="h-3.5 w-3.5 rounded-full border-2 border-tg-muted border-t-tg-accent animate-spin" />
                 Uploading...
               </div>
             )}
-            {!uploading && pendingMedia && (
+            {!uploading && !editingMessage && pendingMedia && (
               <div className="flex items-center gap-2 px-3 py-1.5 bg-tg-raised rounded-xl text-xs text-tg-muted">
                 <span className="text-tg-accent">
                   {pendingMedia.type === 'image'
@@ -175,22 +250,22 @@ export default function ChatInput({
             <input
               value={value}
               onChange={(e) => setValue(e.target.value)}
-              placeholder="Message"
+              placeholder={editingMessage ? 'Edit message' : 'Message'}
               className="w-full bg-tg-raised border border-white/5 rounded-full px-4 py-2.5 text-sm placeholder:text-tg-muted/70 focus:outline-none focus:border-tg-accent/60 transition-colors"
             />
           </div>
 
           <button
             type="submit"
-            title="Send"
-            disabled={uploading || (!value.trim() && !pendingMedia)}
+            title={editingMessage ? 'Save edit' : 'Send'}
+            disabled={uploading || (!value.trim() && (Boolean(editingMessage) || !pendingMedia))}
             className={`h-10 w-10 flex items-center justify-center rounded-full transition-all active:scale-90 ${
-              value.trim() || pendingMedia
+              value.trim() || (pendingMedia && !editingMessage)
                 ? 'bg-tg-accentDown text-white hover:bg-tg-accent'
                 : 'text-tg-muted'
             }`}
           >
-            <Send className="h-5 w-5" />
+            {editingMessage ? <Check className="h-5 w-5" /> : <Send className="h-5 w-5" />}
           </button>
         </>
       )}
