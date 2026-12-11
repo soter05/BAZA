@@ -1,8 +1,23 @@
 import { useEffect, useRef, useState } from 'react';
-import { Camera, Send, Trash2 } from 'lucide-react';
-import { useMediaRecorder } from '@/hooks/useMediaRecorder';
+import { CameraOff, RefreshCw, Send, Trash2 } from 'lucide-react';
 
 const MAX_SECONDS = 60;
+
+type Facing = 'user' | 'environment';
+type Phase = 'starting' | 'ready' | 'recording' | 'error';
+
+function pickMimeType(): string | undefined {
+  if (typeof MediaRecorder === 'undefined') return undefined;
+  const candidates = ['video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'];
+  for (const candidate of candidates) {
+    try {
+      if (MediaRecorder.isTypeSupported(candidate)) return candidate;
+    } catch {
+      // keep trying other candidates
+    }
+  }
+  return undefined;
+}
 
 interface Props {
   onComplete: (blob: Blob, duration: number) => void;
@@ -11,43 +26,210 @@ interface Props {
 }
 
 export default function VideoNoteRecorder({ onComplete, onError, onClose }: Props) {
-  const recorder = useMediaRecorder({
-    video: true,
-    maxSeconds: MAX_SECONDS,
-    onComplete: (result) => onComplete(result.blob, result.duration),
-    onError,
-  });
+  const [phase, setPhase] = useState<Phase>('starting');
+  const [facing, setFacing] = useState<Facing>('user');
+  const [elapsed, setElapsed] = useState(0);
+  const [errorText, setErrorText] = useState<string | null>(null);
 
   const videoRef = useRef<HTMLVideoElement>(null);
-  const [closing, setClosing] = useState(false);
+  const streamRef = useRef<MediaStream | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<BlobPart[]>([]);
+  const startedAtRef = useRef(0);
+  const timerRef = useRef<number | undefined>(undefined);
+  // When true, the in-flight recorder's result is thrown away (cancel, flip, unmount)
+  const discardRef = useRef(false);
+  const phaseRef = useRef<Phase>('starting');
+  const callbacksRef = useRef({ onComplete, onError, onClose });
+  callbacksRef.current = { onComplete, onError, onClose };
 
-  useEffect(() => {
-    if (videoRef.current && recorder.stream) {
-      videoRef.current.srcObject = recorder.stream;
+  const setPhaseSafe = (next: Phase) => {
+    phaseRef.current = next;
+    setPhase(next);
+  };
+
+  const clearTimer = () => {
+    if (timerRef.current !== undefined) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = undefined;
     }
-  }, [recorder.stream]);
+  };
 
-  const close = () => {
-    setClosing(true);
-    recorder.cancel();
+  const teardownStream = () => {
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+  };
+
+  async function startCamera(facingMode: Facing) {
+    clearTimer();
+    setPhaseSafe('starting');
+    setErrorText(null);
+    setElapsed(0);
+
+    let stream: MediaStream;
+    try {
+      try {
+        // Simple, universally supported constraints — forcing exact square
+        // dimensions makes some mobile browsers reject the call outright.
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: facingMode },
+          audio: true,
+        });
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+      }
+    } catch (err) {
+      teardownStream();
+      const reason = err instanceof Error && err.message ? ` (${err.message})` : '';
+      setPhaseSafe('error');
+      setErrorText(`Camera unavailable${reason}. Check permissions and try again.`);
+      return;
+    }
+
+    streamRef.current = stream;
+    const video = videoRef.current;
+    if (video) {
+      video.srcObject = stream;
+      try {
+        await video.play();
+      } catch {
+        // muted + playsInline previews resolve play() late on some browsers;
+        // the stream is live either way, so recording can proceed
+      }
+    }
+
+    // Recording starts only after the stream is attached and playing
+    try {
+      if (typeof MediaRecorder === 'undefined') {
+        throw new Error('MediaRecorder is not supported in this browser');
+      }
+      const mimeType = pickMimeType();
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
+      recorderRef.current = recorder;
+      chunksRef.current = [];
+      discardRef.current = false;
+
+      recorder.ondataavailable = (e) => {
+        if (e.data.size > 0) chunksRef.current.push(e.data);
+      };
+      recorder.onstart = () => {
+        startedAtRef.current = Date.now();
+        setElapsed(0);
+        setPhaseSafe('recording');
+        clearTimer();
+        timerRef.current = window.setInterval(() => {
+          const seconds = Math.floor((Date.now() - startedAtRef.current) / 1000);
+          setElapsed(seconds);
+          const rec = recorderRef.current;
+          if (seconds >= MAX_SECONDS && rec?.state === 'recording') {
+            rec.stop(); // onstop delivers the finished note
+            callbacksRef.current.onClose();
+          }
+        }, 200);
+      };
+      recorder.onstop = () => {
+        clearTimer();
+        const wasDiscarded = discardRef.current;
+        discardRef.current = false;
+        recorderRef.current = null;
+        // Stop only this recording's stream — a new one may already be starting
+        stream.getTracks().forEach((t) => t.stop());
+        if (streamRef.current === stream) streamRef.current = null;
+        if (phaseRef.current === 'recording') setPhaseSafe('ready');
+        if (wasDiscarded) return;
+
+        const blob = new Blob(chunksRef.current, {
+          type: recorder.mimeType || 'video/webm',
+        });
+        if (blob.size === 0) {
+          setPhaseSafe('error');
+          setErrorText('The recording came back empty. Please try again.');
+          return;
+        }
+        const duration = Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000));
+        callbacksRef.current.onComplete(blob, duration);
+      };
+
+      recorder.start(250);
+    } catch (err) {
+      teardownStream();
+      const reason = err instanceof Error && err.message ? `: ${err.message}` : '';
+      setPhaseSafe('error');
+      setErrorText(`Recording is not available${reason}.`);
+    }
+  }
+
+  // Mount: open the camera. Unmount: discard any live take and release hardware.
+  useEffect(() => {
+    startCamera('user');
+    return () => {
+      const rec = recorderRef.current;
+      if (rec && rec.state === 'recording') {
+        discardRef.current = true;
+        try {
+          rec.stop();
+        } catch {
+          // recorder already gone
+        }
+      }
+      clearTimer();
+      teardownStream();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const cancel = () => {
+    const rec = recorderRef.current;
+    if (rec && rec.state === 'recording') {
+      discardRef.current = true;
+      rec.stop(); // onstop discards and releases the stream
+    } else {
+      clearTimer();
+      teardownStream();
+    }
     onClose();
   };
 
   const send = () => {
-    recorder.stop();
+    const rec = recorderRef.current;
+    if (!rec || rec.state !== 'recording' || elapsed < 1) return;
+    rec.stop(); // onstop builds the blob and calls onComplete
     onClose();
   };
 
-  const progress = Math.min(1, recorder.elapsed / MAX_SECONDS);
+  const flip = () => {
+    if (phaseRef.current === 'starting') return;
+    const next: Facing = facing === 'user' ? 'environment' : 'user';
+    setFacing(next);
+    const rec = recorderRef.current;
+    if (rec && rec.state === 'recording') {
+      discardRef.current = true;
+      try {
+        rec.stop();
+      } catch {
+        // recorder already gone
+      }
+    }
+    // Stop all tracks of the current stream before opening the new one
+    teardownStream();
+    startCamera(next);
+  };
+
+  const progress = Math.min(1, elapsed / MAX_SECONDS);
   const ringColor = progress > 0.85 ? '#ef4444' : '#4cc2c9';
   const circumference = 2 * Math.PI * 30;
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/90 animate-fade">
       <div className="relative">
-        <svg className="absolute -inset-2 w-[calc(100%+16px)] h-[calc(100%+16px)] -rotate-90 pointer-events-none" viewBox="0 0 64 64">
+        <svg
+          className="absolute -inset-2 w-[calc(100%+16px)] h-[calc(100%+16px)] -rotate-90 pointer-events-none"
+          viewBox="0 0 64 64"
+        >
           <circle cx="32" cy="32" r="30" fill="none" stroke="rgba(255,255,255,0.15)" strokeWidth="1.5" />
-          {recorder.status === 'recording' && (
+          {phase === 'recording' && (
             <circle
               cx="32"
               cy="32"
@@ -67,35 +249,57 @@ export default function VideoNoteRecorder({ onComplete, onError, onClose }: Prop
             autoPlay
             muted
             playsInline
-            className="h-full w-full object-cover -scale-x-100"
+            className={`h-full w-full object-cover ${facing === 'user' ? '-scale-x-100' : ''}`}
           />
+          {phase === 'starting' && (
+            <div className="absolute inset-0 flex items-center justify-center bg-black/60">
+              <div className="h-10 w-10 rounded-full border-2 border-white/30 border-t-white animate-spin" />
+            </div>
+          )}
+          {errorText && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/80 px-6 text-center">
+              <CameraOff className="h-7 w-7 text-red-400 shrink-0" />
+              <p className="text-xs text-white/80 leading-relaxed break-words">{errorText}</p>
+            </div>
+          )}
         </div>
       </div>
 
-      <div className="mt-6 flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/10">
-        <span className="h-2 w-2 rounded-full bg-red-500 animate-pulse" />
-        <span className="text-sm text-white tabular-nums">
-          {recorder.elapsed}s / {MAX_SECONDS}s
-        </span>
-      </div>
+      {phase === 'recording' ? (
+        <div className="mt-6 flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/10">
+          <span className="h-2 w-2 rounded-full bg-red-500 animate-pulse" />
+          <span className="text-sm text-white tabular-nums">
+            {elapsed}s / {MAX_SECONDS}s
+          </span>
+        </div>
+      ) : (
+        !errorText && (
+          <p className="mt-6 text-xs text-white/50">Starting camera...</p>
+        )
+      )}
 
       <div className="mt-6 flex items-center gap-6">
         <button
           type="button"
-          onClick={close}
-          disabled={closing}
+          onClick={cancel}
           title="Cancel"
           className="h-12 w-12 flex items-center justify-center rounded-full bg-white/10 hover:bg-white/20 active:scale-90 transition-all text-white"
         >
           <Trash2 className="h-5 w-5" />
         </button>
-        <div className="h-14 w-14 rounded-full bg-white/10 flex items-center justify-center">
-          <Camera className="h-6 w-6 text-white/70" />
-        </div>
+        <button
+          type="button"
+          onClick={flip}
+          title="Flip camera"
+          disabled={phase === 'starting'}
+          className="h-12 w-12 flex items-center justify-center rounded-full bg-white/10 hover:bg-white/20 active:scale-90 transition-all text-white disabled:opacity-40"
+        >
+          <RefreshCw className="h-5 w-5" />
+        </button>
         <button
           type="button"
           onClick={send}
-          disabled={closing || recorder.status !== 'recording' || recorder.elapsed < 1}
+          disabled={phase !== 'recording' || elapsed < 1}
           title="Send video note"
           className="h-12 w-12 flex items-center justify-center rounded-full bg-tg-accentDown hover:bg-tg-accent active:scale-90 transition-all text-white disabled:opacity-40"
         >
