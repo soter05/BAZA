@@ -117,9 +117,9 @@ export default function MessageList({ messages, currentUserId }: Props) {
                       <VoicePlayer url={m.mediaUrl} duration={m.mediaDuration} />
                     </div>
                   )}
-                  {m.mediaUrl && m.mediaType === 'video_note' && (
+                  {m.mediaType === 'video_note' && (
                     <div className="flex justify-center py-1 mb-1">
-                      <VideoNotePlayer url={m.mediaUrl} duration={m.mediaDuration} />
+                      <VideoNotePlayer url={m.mediaUrl ?? ''} duration={m.mediaDuration} />
                     </div>
                   )}
                   {hasText && (

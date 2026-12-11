@@ -16,7 +16,7 @@ export default function VideoNotePlayer({ url, duration }: Props) {
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(false);
   const [remaining, setRemaining] = useState(duration ?? 0);
-  const [failed, setFailed] = useState(false);
+  const [errorInfo, setErrorInfo] = useState<string | null>(null);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -46,7 +46,7 @@ export default function VideoNotePlayer({ url, duration }: Props) {
       video
         .play()
         .then(() => setPlaying(true))
-        .catch(() => setFailed(true));
+        .catch(() => setPlaying(false));
     }
   };
 
@@ -58,11 +58,34 @@ export default function VideoNotePlayer({ url, duration }: Props) {
     setMuted(video.muted);
   };
 
-  if (failed) {
+  const describeVideoError = (video: HTMLVideoElement | null) => {
+    if (!video?.error) return 'Playback failed (unknown error)';
+    const code = video.error.code;
+    const names: Record<number, string> = {
+      1: 'loading aborted',
+      2: 'network error while loading',
+      3: 'file decoded but could not be played (format not supported)',
+      4: 'format not supported by this browser',
+    };
+    return `Playback failed: ${names[code] ?? `error code ${code}`}`;
+  };
+
+  if (!url) {
     return (
       <div className="h-40 w-40 rounded-full bg-black/40 flex flex-col items-center justify-center gap-1 border border-white/10">
         <MicOff className="h-6 w-6 text-white/50" />
-        <span className="text-[11px] text-white/50">Video note unavailable</span>
+        <span className="text-[11px] text-white/50">Video note: missing URL</span>
+      </div>
+    );
+  }
+
+  if (errorInfo) {
+    return (
+      <div className="h-40 w-40 rounded-full bg-black/40 flex flex-col items-center justify-center gap-1 border border-white/10 px-4">
+        <MicOff className="h-6 w-6 text-white/50 shrink-0" />
+        <span className="text-[11px] text-white/50 text-center leading-snug break-words">
+          {errorInfo}
+        </span>
       </div>
     );
   }
@@ -81,7 +104,7 @@ export default function VideoNotePlayer({ url, duration }: Props) {
         muted={muted}
         preload="metadata"
         className="h-full w-full object-cover"
-        onError={() => setFailed(true)}
+        onError={() => setErrorInfo(describeVideoError(videoRef.current))}
       />
       {!playing && (
         <div className="absolute inset-0 flex items-center justify-center bg-black/30 transition-opacity group-hover:bg-black/40">

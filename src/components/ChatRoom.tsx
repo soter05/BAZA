@@ -127,14 +127,19 @@ export default function ChatRoom({ initialUser, onLogout }: Props) {
 
   const handleSendVideoNote = async (blob: Blob, duration: number) => {
     setSendError(null);
+    if (blob.size === 0) {
+      window.alert('Recorded video is empty');
+      return;
+    }
     setUploading(true);
     const result = await uploadMedia(user.id, blob, {
       type: 'video_note',
       extension: extensionForBlob(blob, 'webm'),
+      contentType: blob.type || 'video/webm',
     });
     if (result.error || !result.upload) {
       setUploading(false);
-      setSendError(result.error ?? 'Upload failed. Please try again.');
+      window.alert(result.error ?? 'Upload failed. Please try again.');
       return;
     }
     const msg = await sendMessage(user.id, user.username, '', {

@@ -8,7 +8,13 @@ type Phase = 'starting' | 'ready' | 'recording' | 'error';
 
 function pickMimeType(): string | undefined {
   if (typeof MediaRecorder === 'undefined') return undefined;
-  const candidates = ['video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'];
+  // MP4 first: it plays in every browser (Safari cannot play WebM video)
+  const candidates = [
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    'video/mp4',
+    'video/webm;codecs=vp8,opus',
+    'video/webm',
+  ];
   for (const candidate of candidates) {
     try {
       if (MediaRecorder.isTypeSupported(candidate)) return candidate;
@@ -37,9 +43,13 @@ export default function VideoNoteRecorder({ onComplete, onError, onClose }: Prop
   const chunksRef = useRef<BlobPart[]>([]);
   const startedAtRef = useRef(0);
   const timerRef = useRef<number | undefined>(undefined);
-  // When true, the in-flight recorder's result is thrown away (cancel, flip, unmount)
+  // When true, the in-flight recording's result is thrown away (cancel/flip/unmount)
   const discardRef = useRef(false);
+  const sentRef = useRef(false);
+  const sessionRef = useRef(0);
   const phaseRef = useRef<Phase>('starting');
+  const stopResolverRef = useRef<((blob: Blob | null) => void) | null>(null);
+  const sendRef = useRef<() => void>(() => {});
   const callbacksRef = useRef({ onComplete, onError, onClose });
   callbacksRef.current = { onComplete, onError, onClose };
 
@@ -61,10 +71,12 @@ export default function VideoNoteRecorder({ onComplete, onError, onClose }: Prop
   };
 
   async function startCamera(facingMode: Facing) {
+    const session = ++sessionRef.current;
     clearTimer();
     setPhaseSafe('starting');
     setErrorText(null);
     setElapsed(0);
+    sentRef.current = false;
 
     let stream: MediaStream;
     try {
@@ -79,10 +91,15 @@ export default function VideoNoteRecorder({ onComplete, onError, onClose }: Prop
         stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
       }
     } catch (err) {
+      if (session !== sessionRef.current) return;
       teardownStream();
       const reason = err instanceof Error && err.message ? ` (${err.message})` : '';
       setPhaseSafe('error');
       setErrorText(`Camera unavailable${reason}. Check permissions and try again.`);
+      return;
+    }
+    if (session !== sessionRef.current) {
+      stream.getTracks().forEach((t) => t.stop());
       return;
     }
 
@@ -96,6 +113,10 @@ export default function VideoNoteRecorder({ onComplete, onError, onClose }: Prop
         // muted + playsInline previews resolve play() late on some browsers;
         // the stream is live either way, so recording can proceed
       }
+    }
+    if (session !== sessionRef.current) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
     }
 
     // Recording starts only after the stream is attached and playing
@@ -124,8 +145,7 @@ export default function VideoNoteRecorder({ onComplete, onError, onClose }: Prop
           setElapsed(seconds);
           const rec = recorderRef.current;
           if (seconds >= MAX_SECONDS && rec?.state === 'recording') {
-            rec.stop(); // onstop delivers the finished note
-            callbacksRef.current.onClose();
+            sendRef.current(); // finish: hand the note over or surface an error
           }
         }, 200);
       };
@@ -133,23 +153,32 @@ export default function VideoNoteRecorder({ onComplete, onError, onClose }: Prop
         clearTimer();
         const wasDiscarded = discardRef.current;
         discardRef.current = false;
+        const resolveStop = stopResolverRef.current;
+        stopResolverRef.current = null;
         recorderRef.current = null;
         // Stop only this recording's stream — a new one may already be starting
         stream.getTracks().forEach((t) => t.stop());
         if (streamRef.current === stream) streamRef.current = null;
         if (phaseRef.current === 'recording') setPhaseSafe('ready');
-        if (wasDiscarded) return;
 
+        if (wasDiscarded) {
+          resolveStop?.(null);
+          return;
+        }
         const blob = new Blob(chunksRef.current, {
           type: recorder.mimeType || 'video/webm',
         });
+        chunksRef.current = [];
         if (blob.size === 0) {
           setPhaseSafe('error');
           setErrorText('The recording came back empty. Please try again.');
+          resolveStop?.(null);
           return;
         }
         const duration = Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000));
-        callbacksRef.current.onComplete(blob, duration);
+        resolveStop?.(blob);
+        // No pending stop promise (e.g. auto-stop race) → deliver directly
+        if (!resolveStop) callbacksRef.current.onComplete(blob, duration);
       };
 
       recorder.start(250);
@@ -160,6 +189,40 @@ export default function VideoNoteRecorder({ onComplete, onError, onClose }: Prop
       setErrorText(`Recording is not available${reason}.`);
     }
   }
+
+  // Resolves with the final blob once mediaRecorder.onstop has combined all chunks
+  function stopAsPromise(): Promise<Blob | null> {
+    const rec = recorderRef.current;
+    if (!rec || rec.state !== 'recording') return Promise.resolve(null);
+    return new Promise((resolve) => {
+      stopResolverRef.current = resolve;
+      rec.stop();
+    });
+  }
+
+  const finishAndSend = async () => {
+    if (sentRef.current) return;
+    const rec = recorderRef.current;
+    if (!rec || rec.state !== 'recording' || elapsed < 1) return;
+    sentRef.current = true;
+
+    const blob = await stopAsPromise();
+    if (!blob) {
+      // Empty recording: the error is shown in the circle, stay open to retry
+      if (phaseRef.current === 'error') {
+        sentRef.current = false;
+        return;
+      }
+      onClose();
+      return;
+    }
+    const duration = Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000));
+    callbacksRef.current.onComplete(blob, duration);
+    onClose();
+  };
+  sendRef.current = () => {
+    void finishAndSend();
+  };
 
   // Mount: open the camera. Unmount: discard any live take and release hardware.
   useEffect(() => {
@@ -176,6 +239,7 @@ export default function VideoNoteRecorder({ onComplete, onError, onClose }: Prop
       }
       clearTimer();
       teardownStream();
+      sessionRef.current++;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -189,13 +253,6 @@ export default function VideoNoteRecorder({ onComplete, onError, onClose }: Prop
       clearTimer();
       teardownStream();
     }
-    onClose();
-  };
-
-  const send = () => {
-    const rec = recorderRef.current;
-    if (!rec || rec.state !== 'recording' || elapsed < 1) return;
-    rec.stop(); // onstop builds the blob and calls onComplete
     onClose();
   };
 
@@ -273,9 +330,7 @@ export default function VideoNoteRecorder({ onComplete, onError, onClose }: Prop
           </span>
         </div>
       ) : (
-        !errorText && (
-          <p className="mt-6 text-xs text-white/50">Starting camera...</p>
-        )
+        !errorText && <p className="mt-6 text-xs text-white/50">Starting camera...</p>
       )}
 
       <div className="mt-6 flex items-center gap-6">
@@ -298,7 +353,7 @@ export default function VideoNoteRecorder({ onComplete, onError, onClose }: Prop
         </button>
         <button
           type="button"
-          onClick={send}
+          onClick={() => void finishAndSend()}
           disabled={phase !== 'recording' || elapsed < 1}
           title="Send video note"
           className="h-12 w-12 flex items-center justify-center rounded-full bg-tg-accentDown hover:bg-tg-accent active:scale-90 transition-all text-white disabled:opacity-40"
