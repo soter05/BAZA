@@ -25,7 +25,11 @@ export interface MediaUpload {
 export async function uploadMedia(
   userId: string,
   file: File | Blob,
-  opts: { type: 'image' | 'video' | 'voice' | 'video_note'; extension: string }
+  opts: {
+    type: 'image' | 'video' | 'voice' | 'video_note';
+    extension: string;
+    contentType?: string;
+  }
 ): Promise<{ upload?: MediaUpload; error?: string }> {
   if (file.size > 50 * 1024 * 1024) {
     return { error: 'That file is too large. Please pick one under 50 MB.' };
@@ -36,7 +40,8 @@ export async function uploadMedia(
   const { error } = await supabase.storage
     .from('chat-media')
     .upload(uniqueName, file, {
-      contentType: file instanceof File ? file.type : file.type || 'application/octet-stream',
+      contentType:
+        opts.contentType || file.type || 'application/octet-stream',
       cacheControl: '3600',
     });
 
@@ -52,7 +57,10 @@ export async function uploadMedia(
 }
 
 export function extensionForBlob(blob: Blob, fallback: string): string {
-  const match = /(\w+)$/.exec(blob.type);
+  // Strip codec parameters first: "video/webm;codecs=vp8,opus" must map to
+  // "webm", not "opus", or browsers refuse to play the stored file
+  const base = blob.type.split(';')[0].trim();
+  const match = /\/([\w.-]+)$/.exec(base);
   return match ? match[1] : fallback;
 }
 

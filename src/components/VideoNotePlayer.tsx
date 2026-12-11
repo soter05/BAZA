@@ -69,7 +69,7 @@ export default function VideoNotePlayer({ url, duration }: Props) {
 
   return (
     <div
-      className="relative h-40 w-40 rounded-full overflow-hidden border-2 border-white/20 cursor-pointer group select-none"
+      className="relative h-56 w-56 rounded-full overflow-hidden border-2 border-white/20 cursor-pointer group select-none"
       onClick={toggle}
       title={playing ? 'Tap to pause' : 'Tap to play'}
     >
@@ -77,6 +77,7 @@ export default function VideoNotePlayer({ url, duration }: Props) {
         ref={videoRef}
         src={url}
         playsInline
+        loop
         muted={muted}
         preload="metadata"
         className="h-full w-full object-cover"
