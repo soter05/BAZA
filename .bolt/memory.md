@@ -17,32 +17,34 @@
 - Upload flow: "Uploading..." state; optional caption; removable attachment before send.
 - Voice recording UX: input bar transforms into a recording indicator — red pulsing dot, live timer (m:ss), trash/cancel and checkmark/send buttons.
 - Voice message rendering: compact player in bubble — round play/pause button, progress bar, duration shown as current over total.
-- Video note recording UX: compact overlay with large circular mirrored (selfie) camera preview, circular progress ring filling over 60s (turns red near limit, auto-stop at 60s), live timer with red dot, cancel and send buttons; recording/upload errors surfaced clearly to the user.
 - Video note rendering: perfect circle bubble (rounded-full, aspect-square, object-cover), no player bars; tap to play/pause, duration badge when paused, mute/unmute control while playing.
-- Members list: header member count is a clickable button that also shows online count; opens a slide-in drawer listing all profiles, green "Online" dot/label for present users, online users sorted first; closes on Escape or outside click.
+- Members list: header member count is a clickable button showing online count; opens slide-in drawer, green "Online" dot/label, online users first; closes on Escape or outside click.
 - Graceful permission-denied messaging for mic/camera.
-- Patterns to preserve: inline media in bubbles, circular styling for video notes, clean minimal recorder indicators, drawer-over-modal for member lists, append-without-flicker for incoming messages (no re-render churn when polling finds nothing new).
+- Patterns to preserve: inline media in bubbles, circular styling for video notes, clean minimal recorder indicators, drawer-over-modal for member lists, append-without-flicker message handling.
 
 ## Decisions, constraints & rationale
 
 - Supabase credentials in `.env` (`SUPABASE_URL`, `SUPABASE_ANON_KEY`); client initialized from there.
-- All media uploads (images, videos, audio, video notes) go to public Supabase Storage bucket `chat-media` with unique filenames under per-user folders (`user_id/…`) to prevent overwrites; uploads are skipped when the recorded Blob is empty, with a visible error instead.
-- `messages.media_type` values: `'text'`, `'image'`, `'video'`, `'voice'`, `'video_note'`; check constraint applied via migration to live DB.
-- `duration` column on `messages` so players can show clip length immediately.
-- Realtime on `messages`: `REPLICA IDENTITY FULL` and publication membership were re-applied and verified live on the connected DB after user reported refresh-required delivery; frontend uses `supabase.channel('public:messages')` with `postgres_changes` INSERT handler — malformed payloads ignored, dedupe by message id before append, auto-scroll to bottom, connection-drop logging.
-- Fallback polling added (user-requested): every 2s while tab is visible, fetch messages created after the latest held timestamp and append only missing ones; no DOM changes when nothing new — no flicker.
-- Video-note recorder: dynamic MIME detection (`video/webm;codecs=vp8,opus` → `video/webm` → `video/mp4` → plain `new MediaRecorder(stream)` fallback for iOS Safari); `start(250)` timesliced chunk capture so quick stops don't lose data; all camera/mic tracks stopped on send/cancel via `getTracks().forEach(track => track.stop())`; correct content-type on upload.
-- Voice recording via MediaRecorder + `getUserMedia`; audio formats depend on browser support (.webm/.ogg/.mp4); video notes recorded at 480×480, front camera (`facingMode: 'user'`, mirrored preview), max 60 seconds.
+- All media uploads go to public Supabase Storage bucket `chat-media` with unique filenames under per-user folders (`user_id/…`); empty-Blob uploads skipped with visible error.
+- `messages.media_type` values: `'text'`, `'image'`, `'video'`, `'voice'`, `'video_note'` (check constraint applied via migration); `duration` column lets players show clip length immediately.
+- Realtime on `messages`: `REPLICA IDENTITY FULL` + publication membership verified live on DB; frontend uses `supabase.channel('public:messages')` with `postgres_changes` INSERT handler — malformed payloads ignored, dedupe by message id, auto-scroll, connection-drop logging.
+- Fallback polling (user-requested): every 2s while tab visible, fetch messages newer than latest held timestamp, append only missing ones; no DOM churn when nothing new.
+- Video-note recorder rebuilt after black-circle/frozen-timer bug:
+  - `getUserMedia({ video: { facingMode }, audio: true })` only — no forced 480×480 exact square constraints (mobile browsers reject them); fallback to `{ video: true, audio: true }` if that fails.
+  - Preview attached via `videoRef.current.srcObject = stream` with `autoPlay playsInline muted` attributes and explicit `await video.play()`; MediaRecorder started only after the stream is live and playing.
+  - Dynamic MIME detection (`video/webm;codecs=vp8,opus` → `video/webm` → `video/mp4` → plain `new MediaRecorder(stream)` fallback for iOS Safari); `start(250)` timesliced chunks; 0s/60s timer started only inside `mediaRecorder.onstart`.
+  - Camera-flip button: stops all tracks and the old recorder before switching `'user'`/`'environment'`; front camera preview mirrored, rear un-mirrored.
+  - All tracks stopped on send/cancel; correct content-type on upload.
+  - getUserMedia/MediaRecorder errors rendered directly inside the circle UI (camera-off icon + message) for on-device debugging.
+- Voice recording via MediaRecorder + `getUserMedia`; audio format depends on browser support (.webm/.ogg/.mp4); video notes max 60s with auto-stop.
 - Presence: Supabase Realtime Presence (`channel.track(...)`) on a shared channel drives online status in the members drawer.
-- RLS: authenticated users only; users send messages only as themselves; upload/view policies on storage bucket.
-- Signup trigger creates a `profiles` row; `profiles` and `messages` created in earlier migration.
-- Master idempotent SQL script at `supabase/sql/full_setup_script.sql` kept in sync with live DB (tables, media columns incl. `duration` + media types, policies, profile trigger, Realtime publication, bucket).
+- RLS: authenticated users only; users send messages only as themselves; upload/view storage policies.
+- Signup trigger creates a `profiles` row; master idempotent SQL script at `supabase/sql/full_setup_script.sql` kept in sync with live DB.
 
 ## Open questions & assumptions
 
 - Assumed anon key + RLS policies are sufficient (no custom auth beyond Supabase auth).
 - Public bucket chosen per request; assume public read of media URLs is acceptable.
-- No file-size limits yet; video notes capped at 60s by design; no limit on media count per message.
-- Realtime delivery issue reported fixed after DB verification + frontend dedupe + polling fallback; verify end-to-end with two browser windows and confirm polling causes no visible flicker.
-- Presence and video-note recording not fully exercised end-to-end — verify with two browser windows (green dots) and a real device (camera/mic behavior).
+- No file-size limits yet; no limit on media count per message; video notes capped at 60s by design.
+- Verify end-to-end with two browser windows: realtime delivery + polling (no flicker), presence green dots, and video-note recording on a real device (camera/mic behavior, camera flip).
 - Brand/visual identity details still unspecified.
